@@ -8,7 +8,10 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -53,6 +56,8 @@ public class MainActivity extends Activity {
     private static final int REQUEST_AUDIO = 1002;
     private static final int REQUEST_OVERLAY = 1003;
     private static final long LIVE_INTERVAL_MS = 5000L;
+    private static final int LIVE_SIGNATURE_WIDTH = 32;
+    private static final int LIVE_SIGNATURE_HEIGHT = 18;
     private static final String DEFAULT_LIVE_QUESTION =
             "Кратко опиши, что происходит на экране. Если ничего важного не происходит, ответь «Без изменений».";
     private static final String UTTERANCE_ID = "screen_assistant_answer";
@@ -70,6 +75,7 @@ public class MainActivity extends Activity {
     private OnFrameReady frameCallback;
     private boolean liveRequested;
     private boolean liveEnabled;
+    private Bitmap liveReferenceFrame;
     private boolean inferenceInProgress;
     private boolean modelAvailable;
     private boolean modelDownloading;
@@ -145,9 +151,15 @@ public class MainActivity extends Activity {
                 }
                 final String liveQuestion = question;
                 captureFrame(bitmap -> {
-                    if (liveEnabled) {
-                        askQuestion(bitmap, liveQuestion);
+                    if (!liveEnabled) {
+                        recycleFrame(bitmap);
+                        return;
                     }
+                    if (bitmap != null && !isLiveFrameChanged(bitmap)) {
+                        recycleFrame(bitmap);
+                        return;
+                    }
+                    askQuestion(bitmap, liveQuestion);
                 });
             }
             handler.postDelayed(this, LIVE_INTERVAL_MS);
@@ -421,9 +433,10 @@ public class MainActivity extends Activity {
             prepareCapture();
             return;
         }
+        clearLiveReference();
         liveRequested = true;
         liveEnabled = true;
-        showStatus("Live включён: анализ каждые 5 секунд");
+        showStatus("Live включён: проверка каждые 5 секунд");
         handler.removeCallbacks(liveRefresh);
         handler.post(liveRefresh);
     }
@@ -577,6 +590,34 @@ public class MainActivity extends Activity {
         return scaled;
     }
 
+    private boolean isLiveFrameChanged(Bitmap bitmap) {
+        Bitmap signature = Bitmap.createBitmap(
+                LIVE_SIGNATURE_WIDTH, LIVE_SIGNATURE_HEIGHT, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(signature);
+        canvas.drawBitmap(
+                bitmap,
+                new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight()),
+                new Rect(0, 0, LIVE_SIGNATURE_WIDTH, LIVE_SIGNATURE_HEIGHT),
+                new Paint(Paint.FILTER_BITMAP_FLAG));
+        boolean changed = liveReferenceFrame == null || !liveReferenceFrame.sameAs(signature);
+        if (liveReferenceFrame != null && !liveReferenceFrame.isRecycled()) {
+            liveReferenceFrame.recycle();
+        }
+        liveReferenceFrame = signature;
+        return changed;
+    }
+
+    private void recycleFrame(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            bitmap.recycle();
+        }
+    }
+
+    private void clearLiveReference() {
+        recycleFrame(liveReferenceFrame);
+        liveReferenceFrame = null;
+    }
+
     private void askQuestion(Bitmap bitmap, String question) {
         if (bitmap == null) {
             showStatus("Не удалось получить кадр экрана");
@@ -610,11 +651,17 @@ public class MainActivity extends Activity {
                     }
                     showAnswer(text, true);
                 } catch (Exception e) {
+                    if (liveEnabled) {
+                        clearLiveReference();
+                    }
                     showStatus("Ошибка AI: " + errorMessage(e));
                 }
             }, handler::post);
         } catch (Exception e) {
             inferenceInProgress = false;
+            if (liveEnabled) {
+                clearLiveReference();
+            }
             showStatus("Ошибка AI: " + errorMessage(e));
         }
     }
@@ -823,6 +870,7 @@ public class MainActivity extends Activity {
 
     private void stopCaptureService() {
         frameCallback = null;
+        clearLiveReference();
         releaseFrameCapture();
         mediaProjection = null;
         if (captureServiceBound) {
