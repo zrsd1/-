@@ -118,9 +118,17 @@ public class MainActivity extends Activity {
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
+            boolean wasActive = captureStartInProgress || liveEnabled || liveRequested
+                    || pendingLive || pendingQuestion != null;
             captureService = null;
             mediaProjection = null;
             captureStartInProgress = false;
+            releaseFrameCapture();
+            if (wasActive) {
+                clearPendingAction();
+                stopCaptureService();
+                showStatus("Захват экрана отключился");
+            }
         }
     };
 
@@ -857,6 +865,13 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(liveRefresh);
         liveEnabled = false;
+        if (speechRecognizer != null) {
+            speechRecognizer.cancel();
+        }
+        pendingSpeech = null;
+        if (textToSpeech != null) {
+            textToSpeech.stop();
+        }
         if (!projectionDialogOpen && !overlayDialogOpen) {
             clearPendingAction();
             stopCaptureService();

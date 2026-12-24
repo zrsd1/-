@@ -10,7 +10,9 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 
 public class ScreenCaptureService extends Service {
     public static final String EXTRA_RESULT_CODE = "result_code";
@@ -20,6 +22,7 @@ public class ScreenCaptureService extends Service {
     private static final int NOTIFICATION_ID = 4101;
 
     private final IBinder binder = new LocalBinder();
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
     private ProjectionCallback projectionCallback;
     private String projectionError;
@@ -59,13 +62,34 @@ public class ScreenCaptureService extends Service {
             if (manager == null || resultData == null) {
                 throw new IllegalStateException("Нет данных разрешения захвата экрана");
             }
-            projection = manager.getMediaProjection(resultCode, resultData);
-            if (projection == null) {
+            MediaProjection newProjection = manager.getMediaProjection(resultCode, resultData);
+            if (newProjection == null) {
                 throw new IllegalStateException("Система не выдала MediaProjection");
             }
+            projection = newProjection;
             projectionError = null;
+            newProjection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    if (projection != newProjection) {
+                        return;
+                    }
+                    projection = null;
+                    projectionError = "Захват экрана остановлен";
+                    if (projectionCallback != null) {
+                        projectionCallback.onProjectionError(projectionError);
+                    }
+                }
+            }, handler);
             notifyReady();
         } catch (Exception e) {
+            if (projection != null) {
+                try {
+                    projection.stop();
+                } catch (Exception ignored) {
+                }
+                projection = null;
+            }
             projectionError = "Не удалось получить захват экрана: " + errorMessage(e);
             if (projectionCallback != null) {
                 projectionCallback.onProjectionError(projectionError);
